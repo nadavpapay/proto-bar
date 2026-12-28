@@ -191,6 +191,8 @@ built the last version: change only that, don't rebuild the screen.
    `src/handoff/virtual.d.ts` to what TypeScript sees (it is, under `src/`).
 6. **Compose the bar:** `lead={<HandoffName />}`, `tail={<HandoffTail screen={screen} open={open} />}`.
    `open(query)` opens a state in place; leave it out and a state's link loads its address.
+   With `pages: true` every screen also has a page of its own at `<address><key>/`, with only
+   its states, files, notes, changes and pack (see below).
 7. **Build and pack:** `vite build && node handoff-pack.mts` (`npm run handoff` here). Pass
    `--dist` and `--base` when the build is not `dist` at `/`. Deploy `dist` as it is: the
    pack is static files beside the page.
@@ -220,6 +222,25 @@ it). A file that looks like it holds a key stops it: the pack is as public as th
 Pictures need a Chrome — set `HANDOFF_CHROME`, or
 `npx @puppeteer/browsers install chrome-headless-shell@stable` in the project; it runs over a
 pipe, so it ends with the script. `--no-shots` packs without them.
+
+### A page per screen
+
+`pages: true` in the config gives every screen its own short link, `/handoff/orders/`, for a
+ticket about that screen alone. The page is the same built page: `handoff` (from
+`src/handoff`) then holds only that screen, so the bar, the sheets, the prompts and the
+downloads need no filter of their own. The host has to serve the handoff's page for every
+address under it. The page at `/handoff/` still shows every screen.
+
+- `pageScreen` is the screen the address names. `notFound` is the name when no screen has it:
+  show "not found". `allPages` lists every page. A screen's `names` are other names it answers to.
+- A state's query loses the part that names the screen: `/handoff/orders/?state=empty`.
+- The pack beside it (`/handoff/orders/pack.zip`) holds only that screen: its brief, pictures and
+  source, its sections of the notes, its changes. A change is for the screen its **Opens**
+  opens, or for the ones a `- **Screens** orders, home` line names (`all` for every one).
+- `PRODUCT.md` is cut the same way, by a section per screen (`## Orders {#orders}`). A screen
+  with no section gets no `PRODUCT.md`.
+
+`shots.phone: "v=mobile"` draws every state a second time in the phone frame, beside the first.
 
 ## What is in the box
 

@@ -25,6 +25,8 @@ export interface HandoffState {
 
 export interface HandoffScreen {
   title: string;
+  /** Other names its own page answers to (`pages`), beside its key: `["referrals"]`. */
+  names?: string[];
   /** The files that draw it, repo-relative, the most its own first. Every one
    *  must exist, or the build stops. */
   files: string[];
@@ -46,6 +48,9 @@ export interface HandoffConfig {
    *  out when the source must not be on GitHub: the pack carries it, and the
    *  Code menu's files copy their path instead of opening. */
   repo?: string;
+  /** Give every screen a page of its own at `<address><key>/`, with a pack beside it: only that
+   *  screen's states, files, notes and changes. The page at `address` still shows them all. */
+  pages?: boolean;
   /** Where the pack unpacks in the developer's repo. Default `.handoff`. */
   folder?: string;
   /** The page sits behind a password, so an agent cannot fetch the pack: the
@@ -84,6 +89,8 @@ export interface HandoffConfig {
     wait?: number;
     /** States that take longer, by their query. */
     slow?: { query: RegExp; wait: number };
+    /** Draw every state a second time as a phone: what to add to its query (`v=mobile`). */
+    phone?: string;
   };
   screens: Record<string, HandoffScreen>;
 }
@@ -100,6 +107,8 @@ export interface Change {
   opens?: string;
   /** What it means for whoever builds it. */
   impact?: string;
+  /** The screens it is for, by key, or `["all"]`. Without it, the screen `opens` names. */
+  screens?: string[];
   body: string;
 }
 
@@ -126,7 +135,9 @@ export interface HandoffData {
   built: boolean;
   product: boolean;
   shared: string[];
-  screens: Record<string, { title: string; files: string[]; notes: string[]; states: HandoffState[] }>;
+  screens: Record<string, { title: string; names: string[]; files: string[]; notes: string[]; states: HandoffState[] }>;
+  /** Set when every screen has a page of its own: what that page shows in place of the whole. */
+  pages: Record<string, { notesHtml: string; product: boolean }> | null;
   /** The notes as HTML, each section's heading carrying its id. */
   notesHtml: string;
   changes: { version: string; changes: RenderedChange[] }[];
@@ -153,7 +164,7 @@ export function parseChanges(text: string): ChangeGroup[] {
       const field = (name: string) =>
         lines.find((l) => l.startsWith(`- **${name}**`))?.slice(`- **${name}**`.length).trim();
       const body = lines
-        .filter((l) => !/^- \*\*(Date|Opens|Impact)\*\*/.test(l))
+        .filter((l) => !/^- \*\*(Date|Opens|Impact|Screens)\*\*/.test(l))
         .join("\n")
         .trim();
       group.changes.push({
@@ -162,6 +173,7 @@ export function parseChanges(text: string): ChangeGroup[] {
         date: field("Date") ?? "",
         opens: field("Opens"),
         impact: field("Impact"),
+        screens: field("Screens")?.split(",").map((s) => s.trim()).filter(Boolean),
         body,
       });
     }
@@ -186,6 +198,84 @@ export function sectionOf(notes: string, id: string): { title: string; body: str
 /** Every section id the notes define. */
 export function sectionIds(notes: string): string[] {
   return [...notes.matchAll(/^#{2,3} .*?\{#([\w-]+)\}[ \t]*$/gm)].map((m) => m[1]);
+}
+
+// ─── One screen's own page (`pages`) ─────────────────────────────────────────
+
+type Named = Record<string, { names?: string[] }>;
+
+/** The name in an address under the handoff's page: `/handoff/orders/` → `orders`, `/handoff/` → null. */
+export function nameIn(path: string, page: string): string | null {
+  const rest = path.startsWith(page) ? path.slice(page.length) : "";
+  const first = decodeURIComponent(rest.split("/")[0] ?? "");
+  return first && first !== "index.html" ? first : null;
+}
+
+/** The key of the screen a page's name means, or nothing. */
+export const screenNamed = (screens: Named, name: string) => Object.keys(screens).find((k) => k === name || screens[k].names?.includes(name));
+
+/** What every state of a screen sets the same way, first in its query: `screen=orders`. */
+function own(states: HandoffState[]): [string, string] | null {
+  const all = states.map((s) => [...new URLSearchParams(s.query)]);
+  const first = all[0]?.[0];
+  return first && all.every((q) => q.some(([k, v]) => k === first[0] && v === first[1])) ? first : null;
+}
+
+/** The query a screen's own page takes: the page's address already names the screen. */
+export function ownQuery(query: string, states: HandoffState[]): string {
+  const mine = own(states);
+  const q = new URLSearchParams(query);
+  if (mine && q.get(mine[0]) === mine[1]) q.delete(mine[0]);
+  return q.size ? `?${q}` : "";
+}
+
+/** Whether a change is for a screen: the ones it names, else the one it opens. */
+export function isFor(change: Pick<Change, "opens" | "screens">, key: string, states: HandoffState[]): boolean {
+  if (change.screens?.length) return change.screens.includes(key) || change.screens.includes("all");
+  const mine = own(states);
+  return !!mine && new URLSearchParams(change.opens ?? "").get(mine[0]) === mine[1];
+}
+
+/** The handoff as one screen's own page and pack see it. The notes, changes and product files stay
+ *  whole here: `notesOf`, `changesOf` and `productOf` cut their text. */
+export function oneScreen(config: HandoffConfig, key: string): HandoffConfig {
+  const s = config.screens[key];
+  return {
+    ...config,
+    name: `${config.name} · ${s.title}`,
+    slug: `${config.slug}-${fileName(key)}`,
+    address: `${dirOf(config.address)}${key}/`,
+    screens: { [key]: { ...s, states: s.states.map((st) => ({ ...st, query: ownQuery(st.query, s.states) })) } },
+  };
+}
+
+/** The notes with only the sections named, in that order. */
+export function notesOf(notes: string, title: string, ids: string[]): string {
+  const parts = ids.flatMap((id) => {
+    const s = sectionOf(notes, id);
+    return s ? [`## ${s.title} {#${id}}`, "", s.body, ""] : [];
+  });
+  return [`# ${title}`, "", ...parts].join("\n");
+}
+
+/** The changes file with only one screen's entries, their queries as its own page takes them. */
+export function changesOf(text: string, key: string, states: HandoffState[]): string {
+  const src = text.replace(/<!--[\s\S]*?-->\n*/g, "");
+  const groups = src.split(/^## /m).slice(1).flatMap((part) => {
+    const [head, ...entries] = part.split(/^### /m);
+    const mine = entries.filter((e) => {
+      const c = parseChanges(`## x\n### ${e}`)[0]?.changes[0];
+      return c && isFor(c, key, states);
+    });
+    return mine.length ? [`## ${head.trim()}\n\n${mine.map((e) => `### ${e.replace(/^(- \*\*Opens\*\* )(.*)$/m, (_, a: string, q: string) => a + ownQuery(q.trim(), states))}`).join("")}`] : [];
+  });
+  return groups.join("\n");
+}
+
+/** Where one screen goes in the product: its section (`{#key}`) of the product file, or nothing. */
+export function productOf(text: string, key: string): string | null {
+  const s = sectionOf(text, key);
+  return s ? `# Where this goes: ${s.title}\n\n${s.body}\n` : null;
 }
 
 /** A key as a file name. */

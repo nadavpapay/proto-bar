@@ -7,10 +7,37 @@
 // The order to read things is in the prompt as well as in the pack's AGENTS.md:
 // an agent told it only inside the pack skipped it.
 
-import handoff from "virtual:handoff";
-import { fileName } from "./config";
+import whole from "virtual:handoff";
+import { fileName, isFor, nameIn, ownQuery, screenNamed, type HandoffData } from "./config";
 
-export { handoff };
+/** A screen's own page (`pages` in the config) is the handoff with only that screen in it, so the
+ *  bar, the sheets, the prompts and the downloads all read one thing and none has to filter. */
+function onePage(key: string): HandoffData {
+  const s = whole.screens[key];
+  const query = (q: string) => ownQuery(q, s.states);
+  return {
+    ...whole,
+    name: `${whole.name} · ${s.title}`,
+    slug: `${whole.slug}-${fileName(key)}`,
+    address: `${whole.address}${key}/`,
+    page: `${whole.page}${key}/`,
+    product: whole.pages![key].product,
+    screens: { [key]: { ...s, states: s.states.map((st) => ({ ...st, query: query(st.query) })) } },
+    notesHtml: whole.pages![key].notesHtml,
+    changes: whole.changes
+      .map((g) => ({ ...g, changes: g.changes.filter((c) => isFor(c, key, s.states)).map((c) => ({ ...c, opens: c.opens === undefined ? undefined : query(c.opens) })) }))
+      .filter((g) => g.changes.length),
+  };
+}
+
+const asked = whole.pages && typeof window !== "undefined" ? nameIn(window.location.pathname, whole.page) : null;
+/** The screen whose own page this is, or nothing on the page that shows them all. */
+export const pageScreen = asked === null ? undefined : screenNamed(whole.screens, asked);
+/** The name in the address when no screen has it: say "not found", never show another screen. */
+export const notFound = asked !== null && !pageScreen ? asked : null;
+export const handoff: HandoffData = pageScreen ? onePage(pageScreen) : whole;
+/** Every screen with a page of its own, whatever page this is. */
+export const allPages = whole.pages ? Object.entries(whole.screens).map(([key, s]) => ({ key, title: s.title, href: `${whole.page}${key}/` })) : [];
 
 export const short = handoff.sha.slice(0, 7);
 export const version = `v${handoff.version}`;
@@ -79,6 +106,14 @@ export function downloads(key?: string): Download[] {
   const { slug } = handoff;
   const piece = (end: string) => pageHref(`pack/${slug}-${end}`);
   const name = key && handoff.screens[key] ? fileName(key) : undefined;
+  // On a screen's own page the whole pack is that screen: its pieces, once.
+  if (pageScreen)
+    return [
+      { label: "The whole pack", href: pageHref("pack.zip"), name: `${slug}-pack.zip` },
+      { label: "Its brief", href: piece("brief.md"), name: `${slug}.md` },
+      { label: "Its pictures", href: piece("pictures.zip"), name: `${slug}-pictures.zip` },
+      { label: "Its notes", href: piece("notes.md"), name: `${slug}-notes.md` },
+    ];
   return [
     ...(name
       ? [

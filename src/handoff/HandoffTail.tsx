@@ -18,7 +18,7 @@ import { useState } from "react";
 import { Sheet } from "./Sheet";
 import { ChangesList, NotesDoc, StatesList, useUnseen } from "./pages";
 import { CodeMenu } from "./CodeMenu";
-import { handoff, pageHref, version } from "./prompts";
+import { handoff, pageHref, pageScreen, version } from "./prompts";
 
 type Page = "states" | "changes" | "notes";
 
@@ -73,7 +73,7 @@ export function HandoffTail({
   const current = typeof window === "undefined" ? "" : window.location.search;
 
   const pages: Record<Page, { title: string; about: string }> = {
-    states: { title: "States", about: "Every state of every screen. Open one to land on it." },
+    states: { title: "States", about: pageScreen ? "Every state. Open one to land on it." : "Every state of every screen. Open one to land on it." },
     changes: { title: "Changes", about: "What changed since it was handed over, newest first." },
     notes: {
       title: "Implementation notes",

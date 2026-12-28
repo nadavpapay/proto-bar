@@ -17,7 +17,7 @@ import { existsSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
 import { Marked } from "marked";
 import type { Plugin, ViteDevServer } from "vite";
-import { dirOf, parseChanges, sectionIds, sectionOf, type HandoffConfig, type HandoffData } from "./src/handoff/config.ts";
+import { dirOf, notesOf, parseChanges, productOf, sectionIds, sectionOf, type HandoffConfig, type HandoffData } from "./src/handoff/config.ts";
 
 const ID = "virtual:handoff";
 const RESOLVED = "\0" + ID;
@@ -82,9 +82,20 @@ export function handoff(config: HandoffConfig, options: { root?: string } = {}):
       screens: Object.fromEntries(
         Object.entries(config.screens).map(([key, s]) => [
           key,
-          { title: s.title, files: s.files, notes: s.notes ?? [], states: s.states },
+          { title: s.title, names: s.names ?? [], files: s.files, notes: s.notes ?? [], states: s.states },
         ]),
       ),
+      pages: config.pages
+        ? Object.fromEntries(
+            Object.entries(config.screens).map(([key, s]) => [
+              key,
+              {
+                notesHtml: withIds(md.parse(notesOf(notes, `${config.name} · ${s.title}`, [...(s.notes ?? []), ...(config.everywhere ?? []), ...(config.fakes ? [config.fakes] : [])])) as string),
+                product: !!config.product && productOf(readFileSync(at(config.product), "utf8"), key) !== null,
+              },
+            ]),
+          )
+        : null,
       notesHtml: withIds(md.parse(notes) as string),
       changes,
     };

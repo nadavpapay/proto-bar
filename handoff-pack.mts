@@ -7,6 +7,8 @@
 //
 //   pack.zip     everything below, in one folder per handoff
 //   pack/        the same pieces one by one, for the bar's Download list
+//   <screen>/    with `pages` in the config: the same three again for one screen
+//                alone, beside a copy of the page
 //   llms.txt     where an agent that fetches the page is sent, since the page
 //                needs JavaScript and an agent reads it without running it
 //
@@ -39,13 +41,13 @@
 //
 // Needs `zip` and, for the change briefs, `git` on the path.
 
-import { execSync } from "node:child_process";
+import { execSync, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { dirname, extname, join, relative, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { dirOf, fileName, parseChanges, sectionOf, type HandoffConfig } from "./src/handoff/config.ts";
+import { changesOf, dirOf, fileName, notesOf, oneScreen, parseChanges, productOf, sectionOf, type HandoffConfig } from "./src/handoff/config.ts";
 
 const argv = process.argv.slice(2);
 const flag = (name: string) => {
@@ -60,7 +62,12 @@ const fail = (msg: string): never => {
 const configPath = resolve(flag("--config") ?? "handoff.config.ts");
 if (!existsSync(configPath)) fail(`no ${relative(process.cwd(), configPath)}; name it with --config`);
 const root = dirname(configPath);
-const config = ((await import(pathToFileURL(configPath).href)) as { default: HandoffConfig }).default;
+const whole = ((await import(pathToFileURL(configPath).href)) as { default: HandoffConfig }).default;
+// `--only <screen> --shots <folder>`: one screen's own pack. This script starts itself so for each
+// screen when the config says `pages`, with the pictures it has already drawn.
+const only = flag("--only");
+if (only && !whole.screens[only]) fail(`no screen ${only}`);
+const config = only ? oneScreen(whole, only) : whole;
 
 const address = dirOf(config.address);
 const page = new URL(address).pathname;
@@ -68,6 +75,11 @@ const base = dirOf(flag("--base") ?? "/");
 if (!page.startsWith(base)) fail(`the handoff's path ${page} is not under the build's base ${base}`);
 const dist = resolve(root, flag("--dist") ?? "dist");
 const out = join(dist, page.slice(base.length));
+if (only) {
+  // Its page is the handoff's own page, which reads the screen from its address.
+  mkdirSync(out, { recursive: true });
+  cpSync(join(dirname(out), "index.html"), join(out, "index.html"));
+}
 if (!existsSync(join(out, "index.html"))) fail(`no built page at ${relative(root, out)}/index.html; build first`);
 
 const version = `v${config.version.replace(/^v/, "")}`;
@@ -141,6 +153,8 @@ function sourceFiles() {
     const f = todo.pop()!;
     if (keep.has(f) || skip.test(f) || f.endsWith(".DS_Store")) continue;
     keep.add(f);
+    // One screen's pack has the shared files as they are, not the other screens they lead to.
+    if (only && config.shared?.includes(f)) continue;
     if (config.source?.follow !== false) todo.push(...importsOf(f));
   }
   return keep;
@@ -155,7 +169,14 @@ function checkClean(files: string[]) {
 
 /* ── The notes, section by section ────────────────────────────────────────── */
 
-const notes = readFileSync(resolve(root, config.notes), "utf8").replace(/<!--[\s\S]*?-->\n*/g, "");
+const allNotes = readFileSync(resolve(root, config.notes), "utf8").replace(/<!--[\s\S]*?-->\n*/g, "");
+const notes = only
+  ? notesOf(allNotes, config.name, [...(config.screens[only].notes ?? []), ...(config.everywhere ?? []), ...(config.fakes ? [config.fakes] : [])])
+  : allNotes;
+const changesText = only
+  ? changesOf(readFileSync(resolve(root, config.changes), "utf8"), only, whole.screens[only].states)
+  : readFileSync(resolve(root, config.changes), "utf8").replace(/<!--[\s\S]*?-->\n*/g, "");
+const productText = !config.product ? null : only ? productOf(readFileSync(resolve(root, config.product), "utf8"), only) : readFileSync(resolve(root, config.product), "utf8");
 
 function required(id: string) {
   const s = sectionOf(notes, id) ?? fail(`${config.notes} has no section ${id}`);
@@ -201,7 +222,7 @@ function serve(): Promise<{ origin: string; close: () => void }> {
 
 /* ── A picture of every state ─────────────────────────────────────────────── */
 
-type State = { key: string; label: string; query: string; href: string; shot?: string };
+type State = { key: string; label: string; query: string; href: string; shot: string; phone?: string };
 
 const slugOf = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "state";
 const states: State[] = [];
@@ -211,7 +232,8 @@ for (const [key, s] of screens) {
     let name = slugOf(st.label);
     for (let n = 2; taken.has(name); n++) name = `${slugOf(st.label)}-${n}`;
     taken.add(name);
-    states.push({ key, label: st.label, query: st.query, href: new URL(st.query, address).href, shot: `shots/${fileName(key)}/${name}.jpg` });
+    const shot = `shots/${fileName(key)}/${name}`;
+    states.push({ key, label: st.label, query: st.query, href: new URL(st.query || ".", address).href, shot: `${shot}.jpg`, ...(config.shots?.phone ? { phone: `${shot}-phone.jpg` } : {}) });
   }
 }
 
@@ -279,7 +301,11 @@ async function drawStates(home: string) {
     defaultViewport: { width, height },
   });
   try {
-    const todo = [...states];
+    const todo = states.flatMap((s) => [
+      { query: s.query, shot: s.shot, phone: false },
+      ...(s.phone ? [{ query: `${s.query}${s.query ? "&" : "?"}${config.shots!.phone}`, shot: s.phone, phone: true }] : []),
+    ]);
+    const all = todo.length;
     let done = 0;
     const worker = async () => {
       // A window of its own per drawer: tabs in one window are hidden behind
@@ -289,6 +315,8 @@ async function drawStates(home: string) {
       for (let s = todo.shift(); s; s = todo.shift()) {
         const state = s;
         const stuck = setTimeout(() => fail(`${state.query} did not draw in ${LIMIT / 1000}s`), LIMIT);
+        // The phone frame is 844px tall on its canvas: the window has to hold all of it.
+        await tab.setViewport(state.phone ? { width: 900, height: 1000 } : { width, height });
         await tab.goto(`${origin}${page}${state.query}`, { waitUntil: "load" });
         await tab.evaluate("document.fonts.ready.then(() => 0)");
         const slow = config.shots?.slow;
@@ -297,23 +325,27 @@ async function drawStates(home: string) {
         const top = Number(
           await tab.evaluate('document.querySelector("header[data-proto-chrome]")?.getBoundingClientRect().bottom ?? 0'),
         );
-        const file = join(home, state.shot!);
+        // A phone's picture is the frame the bar's stage draws it in, without the canvas around it.
+        const frame = state.phone
+          ? ((await tab.evaluate('(() => { const r = document.querySelector("[data-stage-phone]")?.getBoundingClientRect(); return r ? { x: r.x, y: r.y, width: r.width, height: r.height } : null; })()')) as { x: number; y: number; width: number; height: number } | null)
+          : null;
+        const file = join(home, state.shot);
         mkdirSync(dirname(file), { recursive: true });
         await tab.screenshot({
           path: file as `${string}.jpeg`,
           type: "jpeg",
           quality: 72,
-          clip: { x: 0, y: top, width, height: height - top },
+          clip: frame ?? { x: 0, y: top, width, height: height - top },
           // The clip is inside the window. Capturing beyond it re-lays the page
           // out and draws an iframe in it blank.
           captureBeyondViewport: false,
         });
         clearTimeout(stuck);
-        process.stdout.write(`\r  ${++done} of ${states.length} drawn`);
+        process.stdout.write(`\r  ${++done} of ${all} drawn`);
       }
       await window.close();
     };
-    await Promise.all(Array.from({ length: Math.min(DRAWERS, states.length) }, worker));
+    await Promise.all(Array.from({ length: Math.min(DRAWERS, all) }, worker));
     if (done) process.stdout.write("\n");
   } finally {
     await browser.close();
@@ -336,7 +368,7 @@ function agentsFile() {
     "",
     "## How to work from this folder",
     "",
-    ...(config.product
+    ...(productText
       ? ["0. Before your first screen, read `PRODUCT.md`: where this goes in the product, what to set up first, and how its parts fit beside the product's. Do its setup once."]
       : []),
     "1. Read this file, then the one brief under `screens/` you were sent to.",
@@ -386,10 +418,11 @@ function briefFile(key: string, inPack: Set<string>) {
   const lines = [`# ${s.title} (\`${key}\`)`, ""];
   const mine = states.filter((st) => st.key === key);
   if (mine.length) {
-    lines.push("## See it", "", "| State | Open it | Picture |", "| --- | --- | --- |");
+    const phones = mine.some((st) => st.phone && existsSync(join(home, st.phone)));
+    lines.push("## See it", "", `| State | Open it | Picture |${phones ? " On a phone |" : ""}`, `| --- | --- | --- |${phones ? " --- |" : ""}`);
+    const picture = (file?: string) => (file && existsSync(join(home, file)) ? `[${file.split("/").pop()}](../${file})` : "none");
     for (const st of mine) {
-      const shot = st.shot && existsSync(join(home, st.shot)) ? `[${st.shot.split("/").pop()}](../${st.shot})` : "none";
-      lines.push(`| ${st.label} | ${st.href} | ${shot} |`);
+      lines.push(`| ${st.label} | ${st.href} | ${picture(st.shot)} |${phones ? ` ${picture(st.phone)} |` : ""}`);
     }
     lines.push("");
   }
@@ -425,7 +458,7 @@ function llms() {
     "",
     ...get,
     "",
-    `Then read \`${folder}/AGENTS.md\`${config.product ? `, \`${folder}/PRODUCT.md\` before your first screen` : ""}, and the brief for your screen under \`${folder}/screens/\`. Do not read \`source/\` as a whole. The folder keeps itself out of git.${config.private ? "" : " If you cannot reach the network, ask the developer to use Code › The whole pack on the handoff."}`,
+    `Then read \`${folder}/AGENTS.md\`${productText ? `, \`${folder}/PRODUCT.md\` before your first screen` : ""}, and the brief for your screen under \`${folder}/screens/\`. Do not read \`source/\` as a whole. The folder keeps itself out of git.${config.private ? "" : " If you cannot reach the network, ask the developer to use Code › The whole pack on the handoff."}`,
     "",
     "## Pack",
     "",
@@ -446,7 +479,7 @@ const DIFF_LIMIT = 1500;
 function changeBriefs(home: string, files: Set<string>) {
   const dir = join(home, "changes");
   mkdirSync(dir, { recursive: true });
-  const entries = parseChanges(readFileSync(resolve(root, config.changes), "utf8")).flatMap((g) => g.changes);
+  const entries = parseChanges(changesText).flatMap((g) => g.changes);
   const commitOf = new Map<string, string>();
   for (const c of entries) {
     try {
@@ -470,7 +503,7 @@ function changeBriefs(home: string, files: Set<string>) {
     if (c.body) lines.push(c.body, "");
     if (c.impact) lines.push(`**Impact:** ${c.impact}`, "");
     if (c.opens) lines.push(`See it: ${state?.href ?? new URL(c.opens, address).href}`, "");
-    if (state?.shot && existsSync(join(home, state.shot))) lines.push(`Picture: \`${state.shot}\``, "");
+    if (state && existsSync(join(home, state.shot))) lines.push(`Picture: \`${state.shot}\``, "");
     if (!touched.length) {
       lines.push(commit ? "This changed nothing in the design's source. There may be nothing to build." : "Its commit was not found, so its files are not listed.", "");
       writeFileSync(join(dir, `${c.id}.md`), lines.join("\n"));
@@ -522,6 +555,12 @@ function pieces(stage: string, files: Set<string>) {
   mkdirSync(to, { recursive: true });
   const home = join(stage, config.slug);
   cpSync(join(home, "notes.md"), join(to, `${config.slug}-notes.md`));
+  if (only) {
+    // One screen's pack is that screen: its pieces are the brief and the pictures.
+    cpSync(join(home, `screens/${fileName(only)}.md`), join(to, `${config.slug}-brief.md`));
+    if (existsSync(join(home, "shots"))) zipUp(home, join(to, `${config.slug}-pictures.zip`), ["shots"]);
+    return;
+  }
   for (const [key, s] of screens) {
     const name = `${config.slug}-${fileName(key)}`;
     const brief = `screens/${fileName(key)}.md`;
@@ -560,15 +599,16 @@ try {
     cpSync(resolve(root, f), to);
   }
   if (argv.includes("--no-shots")) console.log("pack: no pictures (--no-shots)");
+  else if (only && flag("--shots")) cpSync(join(flag("--shots")!, fileName(only)), join(home, "shots", fileName(only)), { recursive: true });
   else await drawStates(home);
 
   for (const [key] of screens) writeFileSync(join(home, "screens", `${fileName(key)}.md`), briefFile(key, files));
   writeFileSync(join(home, "AGENTS.md"), agentsFile());
   writeFileSync(join(home, "CLAUDE.md"), "@AGENTS.md\n");
   writeFileSync(join(home, "VERSION"), `${version} ${short}\n`);
-  if (config.product) cpSync(resolve(root, config.product), join(home, "PRODUCT.md"));
+  if (productText) writeFileSync(join(home, "PRODUCT.md"), productText);
   writeFileSync(join(home, "notes.md"), notes);
-  writeFileSync(join(home, "changes.md"), readFileSync(resolve(root, config.changes), "utf8").replace(/<!--[\s\S]*?-->\n*/g, ""));
+  writeFileSync(join(home, "changes.md"), changesText || "Nothing has changed since it was handed over.\n");
   writeFileSync(join(stage, ".gitignore"), "*\n");
 
   changeBriefs(home, files);
@@ -576,6 +616,14 @@ try {
   const zip = join(out, "pack.zip");
   zipUp(stage, zip, [".gitignore", config.slug]);
   writeFileSync(join(out, "llms.txt"), llms());
+  // Each screen's own page and pack, from the page as it was built.
+  if (config.pages && !only)
+    for (const [key] of screens) {
+      const pass = argv.filter((a, i) => a !== "--keep" && argv[i - 1] !== "--keep");
+      const shots = existsSync(join(home, "shots")) ? ["--shots", join(home, "shots")] : [];
+      const { status } = spawnSync(process.execPath, [import.meta.filename, ...pass, "--only", key, ...shots], { cwd: process.cwd(), stdio: "inherit" });
+      if (status) fail(`${key}: its own pack was not written`);
+    }
   pointAtPack();
   if (flag("--keep")) cpSync(stage, resolve(flag("--keep")!), { recursive: true });
   const mb = (statSync(zip).size / 1e6).toFixed(2);

@@ -65,6 +65,8 @@ export function Stage({
           <div
             dir={dir}
             lang={lang}
+            // The handoff's pack takes its phone pictures of this box.
+            data-stage-phone=""
             style={{ width: MOBILE.w, height: MOBILE.h, ...style }}
             className={`relative shrink-0 overflow-hidden rounded-[28px] shadow-2xl ring-1 ring-black/15 ${className}`}
           >
